@@ -346,6 +346,14 @@ class ShizukuAppOpsManager(private val context: Context) {
             val stdoutBuilder = StringBuilder()
             val stderrBuilder = StringBuilder()
 
+            val outThread = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().use { reader ->
+                        stdoutBuilder.append(reader.readText())
+                    }
+                }
+            }.apply { start() }
+
             val errThread = Thread {
                 runCatching {
                     process.errorStream.bufferedReader().use { reader ->
@@ -354,15 +362,10 @@ class ShizukuAppOpsManager(private val context: Context) {
                 }
             }.apply { start() }
 
-            runCatching {
-                process.inputStream.bufferedReader().use { reader ->
-                    stdoutBuilder.append(reader.readText())
-                }
-            }
-
             val finished = process.waitFor(CMD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             if (!finished) {
-                process.destroyForcibly()
+                runCatching { process.destroyForcibly() }
+                outThread.join(500)
                 errThread.join(500)
                 return CommandExecutionResult(
                     command = cmdDisplay,
@@ -374,8 +377,9 @@ class ShizukuAppOpsManager(private val context: Context) {
                 )
             }
 
+            outThread.join(1000)
             errThread.join(1000)
-            val exitCode = process.exitValue()
+            val exitCode = runCatching { process.exitValue() }.getOrDefault(-1)
             val binderStillAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
             if (!binderStillAlive) {
                 binderDiedRecently = true
@@ -719,6 +723,10 @@ class ShizukuAppOpsManager(private val context: Context) {
         }
     }
 
+    fun isSelfOrShizuku(packageName: String): Boolean {
+        return packageName == context.packageName || packageName == SHIZUKU_PACKAGE_NAME
+    }
+
     fun forceStopPackage(packageName: String): CommandExecutionResult {
         if (!isValidPackageName(packageName)) {
             return CommandExecutionResult(
@@ -727,6 +735,14 @@ class ShizukuAppOpsManager(private val context: Context) {
                 stdout = "",
                 stderr = "",
                 exceptionMessage = "Invalid package name rejected: '$packageName'"
+            )
+        }
+        if (isSelfOrShizuku(packageName)) {
+            return CommandExecutionResult(
+                command = "am force-stop $packageName (skipped)",
+                exitCode = 0,
+                stdout = "Skipped force-stop for self/Shizuku",
+                stderr = ""
             )
         }
         return runShizukuCommand(arrayOf("am", "force-stop", packageName))
@@ -754,18 +770,17 @@ class ShizukuAppOpsManager(private val context: Context) {
         ) {
             val componentFlat = "${component.packageName}/${component.className}"
             val cmdRes = runShizukuCommand(arrayOf("am", "start", "-n", componentFlat))
-            if (cmdRes.isSuccess) {
-                return true to cmdRes
-            }
+            return cmdRes.isSuccess to cmdRes
         }
 
-        val fallbackStarted = runCatching {
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(launchIntent)
-            true
-        }.getOrDefault(false)
+        return false to null
+    }
 
-        return fallbackStarted to null
+    fun bringClipGuardToFront(): CommandExecutionResult? {
+        val pkg = context.packageName
+        if (!isValidPackageName(pkg)) return null
+        val componentFlat = "$pkg/com.example.MainActivity"
+        return runShizukuCommand(arrayOf("am", "start", "-n", componentFlat))
     }
 
     /**

@@ -5,9 +5,6 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.model.AppFilter
@@ -22,7 +19,7 @@ import com.example.model.ShizukuStatus
 import com.example.model.VerifyAllSummary
 import com.example.model.VerifyAppReport
 import com.example.shizuku.ShizukuAppOpsManager
-import java.util.concurrent.ConcurrentHashMap
+import com.example.util.AppIconLoader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -45,10 +42,12 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
     companion object {
         private const val PREFS_NAME = "clipguard_prefs"
         private const val KEY_SORT_ORDER = "sort_order"
+        private const val STREAM_BATCH_SIZE = 15
     }
 
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val shizukuManager = ShizukuAppOpsManager(application.applicationContext)
+    val iconLoader = AppIconLoader(application.applicationContext)
 
     private val _uiState = MutableStateFlow(
         ClipGuardUiState(
@@ -61,7 +60,6 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
-    private val iconCache = ConcurrentHashMap<String, ImageBitmap>()
     private var loadPackagesJob: Job? = null
     private var refreshStatesJob: Job? = null
     private var verifyJob: Job? = null
@@ -121,10 +119,14 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
         loadPackagesJob?.cancel()
         refreshStatesJob?.cancel()
         loadPackagesJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingApps = true) }
+            val showFullSpinner = _uiState.value.allApps.isEmpty()
+            if (showFullSpinner) {
+                _uiState.update { it.copy(isLoadingApps = true) }
+            }
             val currentStatus = shizukuManager.refreshStatus()
 
-            val loadedApps = withContext(Dispatchers.IO) {
+            // Fast single-IPC fetch of all installed packages + install/update timestamps
+            val basicEntries = withContext(Dispatchers.IO) {
                 val pm = getApplication<Application>().packageManager
                 val usageMap = if (currentStatus.isReady) {
                     shizukuManager.getAppUsageStatsMap()
@@ -132,24 +134,24 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
                     emptyMap()
                 }
 
-                val rawApps = try {
+                val installedPackages = try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        pm.getInstalledApplications(
-                            PackageManager.ApplicationInfoFlags.of(0L)
-                        )
+                        pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
                     } else {
                         @Suppress("DEPRECATION")
-                        pm.getInstalledApplications(0)
+                        pm.getInstalledPackages(0)
                     }
                 } catch (_: Throwable) {
                     emptyList()
                 }
 
-                val basicEntries = rawApps
+                installedPackages
                     .asSequence()
-                    .filter { it.packageName.isNotBlank() }
-                    .map { appInfo ->
-                        val pkg = appInfo.packageName
+                    .mapNotNull { pkgInfo ->
+                        val appInfo = pkgInfo.applicationInfo ?: return@mapNotNull null
+                        val pkg = pkgInfo.packageName
+                        if (pkg.isNullOrBlank()) return@mapNotNull null
+
                         val label = runCatching {
                             pm.getApplicationLabel(appInfo).toString().ifBlank { pkg }
                         }.getOrDefault(pkg)
@@ -157,84 +159,40 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
                         val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
                             (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
 
-                        val pkgInfo = runCatching {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
-                            } else {
-                                @Suppress("DEPRECATION")
-                                pm.getPackageInfo(pkg, 0)
-                            }
-                        }.getOrNull()
-
-                        val firstInstall = pkgInfo?.firstInstallTime ?: 0L
-                        val lastUpdate = pkgInfo?.lastUpdateTime ?: 0L
                         val usage = usageMap[pkg]
-
-                        val iconBitmap = iconCache[pkg] ?: runCatching {
-                            val drawable = pm.getApplicationIcon(appInfo)
-                            drawable.toBitmap(width = 96, height = 96).asImageBitmap().also {
-                                iconCache[pkg] = it
-                            }
-                        }.getOrNull()
+                        val initialFallback = if (!currentStatus.isReady) {
+                            shizukuManager.checkLocalFallbackState(appInfo.uid, pkg)
+                        } else {
+                            ClipboardPermissionState.DEFAULT
+                        }
 
                         AppItem(
                             packageName = pkg,
                             appName = label,
                             uid = appInfo.uid,
                             isSystemApp = isSystem,
-                            permissionState = ClipboardPermissionState.DEFAULT,
+                            permissionState = initialFallback,
                             isStateVerified = false,
-                            icon = iconBitmap,
-                            firstInstallTime = firstInstall,
-                            lastUpdateTime = lastUpdate,
+                            icon = null,
+                            firstInstallTime = pkgInfo.firstInstallTime,
+                            lastUpdateTime = pkgInfo.lastUpdateTime,
                             totalForegroundTimeMs = usage?.totalForegroundTimeMs ?: 0L,
                             lastTimeUsedMs = usage?.lastTimeUsedMs ?: 0L
                         )
                     }
                     .toList()
-
-                resolveRealStatesForList(basicEntries, currentStatus.isReady)
             }
 
+            // Publish the full sorted app list immediately (icons load lazily via AppIconLoader)
             _uiState.update {
                 it.copy(
                     isLoadingApps = false,
-                    allApps = loadedApps
+                    allApps = basicEntries
                 )
             }
-        }
-    }
 
-    private suspend fun resolveRealStatesForList(
-        apps: List<AppItem>,
-        shizukuReady: Boolean
-    ): List<AppItem> {
-        if (!shizukuReady) {
-            return apps.map { app ->
-                app.copy(
-                    permissionState = shizukuManager.checkLocalFallbackState(app.uid, app.packageName),
-                    isStateVerified = false
-                )
-            }
-        }
-
-        return coroutineScope {
-            apps.map { app ->
-                async(cmdDispatcher) {
-                    val readResult = shizukuManager.readClipboardStateViaCmd(app.packageName)
-                    if (readResult.state != null) {
-                        app.copy(
-                            permissionState = readResult.state,
-                            isStateVerified = true
-                        )
-                    } else {
-                        app.copy(
-                            permissionState = shizukuManager.checkLocalFallbackState(app.uid, app.packageName),
-                            isStateVerified = false
-                        )
-                    }
-                }
-            }.awaitAll()
+            // Stream real READ_CLIPBOARD states via cmd appops get in current display order
+            refreshAppOpsAndUsage()
         }
     }
 
@@ -249,30 +207,82 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update { it.copy(isRefreshingStates = true) }
             val status = shizukuManager.refreshStatus()
 
-            val updated = withContext(Dispatchers.IO) {
-                val usageMap = if (status.isReady) {
-                    shizukuManager.getAppUsageStatsMap()
-                } else {
-                    emptyMap()
+            if (!status.isReady) {
+                val fallbackApps = withContext(Dispatchers.IO) {
+                    currentList.map { app ->
+                        app.copy(
+                            permissionState = shizukuManager.checkLocalFallbackState(app.uid, app.packageName),
+                            isStateVerified = false
+                        )
+                    }
                 }
-                val withStates = resolveRealStatesForList(currentList, status.isReady)
-                withStates.map { app ->
-                    val usage = usageMap[app.packageName]
-                    app.copy(
-                        totalForegroundTimeMs = usage?.totalForegroundTimeMs ?: app.totalForegroundTimeMs,
-                        lastTimeUsedMs = usage?.lastTimeUsedMs ?: app.lastTimeUsedMs
+                _uiState.update {
+                    it.copy(
+                        isRefreshingStates = false,
+                        shizukuStatus = shizukuManager.status.value,
+                        allApps = fallbackApps
                     )
+                }
+                return@launch
+            }
+
+            // Prioritize currently visible/filtered apps first, then the remaining apps
+            val orderedPackages = buildPrioritizedScanOrder(_uiState.value)
+
+            withContext(Dispatchers.IO) {
+                val usageMap = shizukuManager.getAppUsageStatsMap()
+                val chunks = orderedPackages.chunked(STREAM_BATCH_SIZE)
+
+                for (chunk in chunks) {
+                    val results = coroutineScope {
+                        chunk.map { app ->
+                            async(cmdDispatcher) {
+                                val readResult = shizukuManager.readClipboardStateViaCmd(app.packageName)
+                                val state = readResult.state
+                                app.packageName to Pair(state, readResult.state != null)
+                            }
+                        }.awaitAll()
+                    }
+
+                    val updateMap = HashMap<String, Pair<ClipboardPermissionState?, Boolean>>(results.size)
+                    results.forEach { (pkg, pair) -> updateMap[pkg] = pair }
+
+                    _uiState.update { state ->
+                        state.copy(
+                            allApps = state.allApps.map { item ->
+                                val res = updateMap[item.packageName]
+                                val usage = usageMap[item.packageName]
+                                if (res != null) {
+                                    item.copy(
+                                        permissionState = res.first ?: item.permissionState,
+                                        isStateVerified = res.second,
+                                        totalForegroundTimeMs = usage?.totalForegroundTimeMs ?: item.totalForegroundTimeMs,
+                                        lastTimeUsedMs = usage?.lastTimeUsedMs ?: item.lastTimeUsedMs
+                                    )
+                                } else {
+                                    item
+                                }
+                            }
+                        )
+                    }
                 }
             }
 
             _uiState.update {
                 it.copy(
                     isRefreshingStates = false,
-                    shizukuStatus = shizukuManager.status.value,
-                    allApps = updated
+                    shizukuStatus = shizukuManager.status.value
                 )
             }
         }
+    }
+
+    private fun buildPrioritizedScanOrder(state: ClipGuardUiState): List<AppItem> {
+        val prioritized = state.filteredApps
+        val seen = HashSet<String>(prioritized.size)
+        prioritized.forEach { seen.add(it.packageName) }
+        val rest = state.allApps.filter { it.packageName !in seen }
+        return prioritized + rest
     }
 
     fun updateSearchQuery(query: String) {
@@ -336,11 +346,6 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
         setAppClipboardMode(app, targetMode)
     }
 
-    /**
-     * Sets READ_CLIPBOARD to any of the 4 supported modes (allow, foreground, ignore, default),
-     * reads back the real state via `cmd appops get <package> READ_CLIPBOARD`,
-     * and updates the UI strictly with the real parsed state (never an assumed toggle state).
-     */
     fun setAppClipboardMode(app: AppItem, requestedMode: ClipboardPermissionState) {
         _uiState.update { state ->
             state.copy(
@@ -393,11 +398,11 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * Runs the per-app "Verify" check:
-     * 1. Reads current state via `cmd appops get <package> READ_CLIPBOARD`
-     * 2. Waits 3 seconds and re-reads to detect immediate MIUI resets
-     * 3. Force-stops and reopens the target app, waits 2.5 seconds, and re-reads
-     * 4. Reports whether MIUI Security Center reset the value and suggests fallbacks.
+     * Runs the per-app "Verify" check safely without leaving the user stranded in the target app:
+     * 1. Reads initial state via `cmd appops get <package> READ_CLIPBOARD`
+     * 2. Waits 2.5s and re-reads to detect immediate MIUI reset
+     * 3. Force-stops and briefly reopens target app (skipped if self/Shizuku), then brings ClipGuard back to front
+     * 4. Re-reads final state and reports whether MIUI reset the value.
      */
     fun verifyAppPersistence(app: AppItem) {
         val status = shizukuManager.refreshStatus()
@@ -420,7 +425,7 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
                 it.copy(
                     modePickerApp = null,
                     verifyingAppName = app.appName,
-                    verifyProgressStep = "Reading current state for ${app.packageName}…"
+                    verifyProgressStep = "1/4 Reading initial state for ${app.packageName}…"
                 )
             }
 
@@ -432,43 +437,63 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
             logBuilder.appendLine(initialRead.rawCommandResult.formatDiagnostic())
 
             _uiState.update {
-                it.copy(verifyProgressStep = "Waiting 3s to check for immediate MIUI reset…")
+                it.copy(verifyProgressStep = "2/4 Waiting 2.5s to detect immediate MIUI reset…")
             }
-            delay(3000L)
+            delay(2500L)
 
             val delayRead = withContext(Dispatchers.IO) {
                 shizukuManager.readClipboardStateViaCmd(app.packageName)
             }
             logBuilder.appendLine()
-            logBuilder.appendLine("=== 2. Re-check After 3s ===")
+            logBuilder.appendLine("=== 2. Re-check After 2.5s ===")
             logBuilder.appendLine("Parsed: ${delayRead.state?.modeString ?: "ERROR"}")
             logBuilder.appendLine(delayRead.rawCommandResult.formatDiagnostic())
 
-            _uiState.update {
-                it.copy(verifyProgressStep = "Force-stopping and reopening ${app.appName}…")
-            }
+            val isSelfOrShizuku = shizukuManager.isSelfOrShizuku(app.packageName)
+            var reopened = false
 
-            val (forceStopRes, reopenPair) = withContext(Dispatchers.IO) {
-                val fs = shizukuManager.forceStopPackage(app.packageName)
-                delay(500L)
-                val reopen = shizukuManager.reopenPackage(app.packageName)
-                fs to reopen
-            }
-            val (reopened, reopenCmd) = reopenPair
-
-            logBuilder.appendLine()
-            logBuilder.appendLine("=== 3. Force-Stop & Reopen ===")
-            logBuilder.appendLine(forceStopRes.formatDiagnostic())
-            if (reopenCmd != null) {
-                logBuilder.appendLine(reopenCmd.formatDiagnostic())
+            if (isSelfOrShizuku) {
+                logBuilder.appendLine()
+                logBuilder.appendLine("=== 3. Force-Stop & Reopen ===")
+                logBuilder.appendLine("Skipped force-stop/reopen because target is ClipGuard or Shizuku.")
             } else {
-                logBuilder.appendLine("Reopen via launcher intent: ${if (reopened) "started" else "no launcher activity"}")
-            }
+                _uiState.update {
+                    it.copy(verifyProgressStep = "3/4 Force-stopping & briefly checking app launch…")
+                }
 
-            _uiState.update {
-                it.copy(verifyProgressStep = "Waiting 2.5s after reopen, then re-reading state…")
+                val (forceStopRes, reopenPair) = withContext(Dispatchers.IO) {
+                    val fs = shizukuManager.forceStopPackage(app.packageName)
+                    delay(350L)
+                    val reopen = shizukuManager.reopenPackage(app.packageName)
+                    fs to reopen
+                }
+                reopened = reopenPair.first
+                val reopenCmd = reopenPair.second
+
+                logBuilder.appendLine()
+                logBuilder.appendLine("=== 3. Force-Stop & Reopen ===")
+                logBuilder.appendLine(forceStopRes.formatDiagnostic())
+                if (reopenCmd != null) {
+                    logBuilder.appendLine(reopenCmd.formatDiagnostic())
+                } else {
+                    logBuilder.appendLine("Reopen via launcher intent: no launchable activity")
+                }
+
+                if (reopened) {
+                    delay(1200L)
+                    val returnCmd = withContext(Dispatchers.IO) {
+                        shizukuManager.bringClipGuardToFront()
+                    }
+                    if (returnCmd != null) {
+                        logBuilder.appendLine(returnCmd.formatDiagnostic())
+                    }
+                }
+
+                _uiState.update {
+                    it.copy(verifyProgressStep = "4/4 Re-reading final state from device…")
+                }
+                delay(1000L)
             }
-            delay(2500L)
 
             val afterForceStopRead = withContext(Dispatchers.IO) {
                 shizukuManager.readClipboardStateViaCmd(app.packageName)
@@ -492,10 +517,10 @@ class ClipGuardViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 miuiResetDetected -> {
                     "MIUI Security Center reset detected! State changed from '${initialState.label}' " +
-                        "→ '${delayState?.label ?: "?"}' (3s) → '${finalState.label}' (after force-stop & reopen)."
+                        "→ '${delayState?.label ?: "?"}' (2.5s) → '${finalState.label}' (after force-stop & reopen)."
                 }
                 else -> {
-                    "Verified: '${finalState.label}' (${finalState.modeString}) persisted across 3s delay and force-stop/reopen."
+                    "Verified: '${finalState.label}' (${finalState.modeString}) persisted across delay and force-stop check."
                 }
             }
 

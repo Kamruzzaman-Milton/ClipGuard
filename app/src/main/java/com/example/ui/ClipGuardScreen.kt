@@ -23,6 +23,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -34,7 +35,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -79,6 +81,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.AppFilter
@@ -102,6 +106,7 @@ import com.example.ui.theme.LightSecondarySurface
 import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
+import com.example.util.AppIconLoader
 import com.example.viewmodel.ClipGuardViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -120,7 +125,6 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
-import top.yukonga.miuix.kmp.extra.SuperDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -142,19 +146,6 @@ fun ClipGuardScreen(
     var showActionMenuDialog by remember { mutableStateOf(false) }
     var showSortDialog by remember { mutableStateOf(false) }
     var showErrorDetailsDialog by remember { mutableStateOf(false) }
-    val showConfirmDialog = remember { mutableStateOf(false) }
-    val showProgressDialog = remember { mutableStateOf(false) }
-    val showModePickerDialog = remember { mutableStateOf(false) }
-    val showVerifyingDialog = remember { mutableStateOf(false) }
-    val showVerifyReportDialog = remember { mutableStateOf(false) }
-    val showVerifyAllSummaryDialog = remember { mutableStateOf(false) }
-
-    showConfirmDialog.value = uiState.batchConfirmation != null
-    showProgressDialog.value = uiState.batchProgress != null
-    showModePickerDialog.value = uiState.modePickerApp != null
-    showVerifyingDialog.value = uiState.verifyingAppName != null
-    showVerifyReportDialog.value = uiState.verifyReport != null
-    showVerifyAllSummaryDialog.value = uiState.verifyAllSummary != null
 
     val filteredApps = remember(
         uiState.allApps,
@@ -237,7 +228,6 @@ fun ClipGuardScreen(
                     .fillMaxSize()
                     .widthIn(max = 680.dp)
             ) {
-                // Shizuku status banner (hidden when Ready, shown with action button otherwise)
                 AnimatedVisibility(
                     visible = !uiState.shizukuStatus.isReady,
                     enter = expandVertically() + fadeIn(),
@@ -253,7 +243,6 @@ fun ClipGuardScreen(
                     )
                 }
 
-                // Command failure / read-back mismatch / binder death error banner
                 AnimatedVisibility(
                     visible = !uiState.errorBannerMessage.isNullOrBlank(),
                     enter = expandVertically() + fadeIn(),
@@ -271,7 +260,6 @@ fun ClipGuardScreen(
                     )
                 }
 
-                // Active Shizuku summary pill + stats header + Allow All / Block All / Verify All
                 SummaryHeaderRow(
                     shizukuStatus = uiState.shizukuStatus,
                     isRefreshingStates = uiState.isRefreshingStates,
@@ -287,7 +275,6 @@ fun ClipGuardScreen(
                         .padding(horizontal = 16.dp, vertical = 4.dp)
                 )
 
-                // Search bar using Miuix TextField
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -334,7 +321,6 @@ fun ClipGuardScreen(
                     )
                 }
 
-                // Filter chips: All / User / System / Blocked
                 FilterChipsRow(
                     selectedFilter = uiState.selectedFilter,
                     totalCount = uiState.totalCount,
@@ -348,7 +334,6 @@ fun ClipGuardScreen(
                         .padding(vertical = 4.dp)
                 )
 
-                // Main content area: Loading / Empty / LazyColumn of apps
                 if (uiState.isLoadingApps) {
                     Box(
                         modifier = Modifier
@@ -362,7 +347,7 @@ fun ClipGuardScreen(
                         ) {
                             InfiniteProgressIndicator()
                             Text(
-                                text = "Reading real READ_CLIPBOARD states via Shizuku…",
+                                text = "Loading installed apps…",
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 fontSize = 14.sp
                             )
@@ -414,7 +399,10 @@ fun ClipGuardScreen(
                         ) { app ->
                             AppPermissionCard(
                                 app = app,
+                                iconLoader = viewModel.iconLoader,
                                 currentSort = uiState.selectedSort,
+                                isRefreshingStates = uiState.isRefreshingStates,
+                                isVerifyingAny = uiState.verifyingAppName != null,
                                 isDark = isDark,
                                 onToggle = { allowed ->
                                     viewModel.toggleAppClipboard(app, allowed)
@@ -439,17 +427,12 @@ fun ClipGuardScreen(
     }
 
     // Settings / Sort Options Dialog
-    val sortDialogState = remember { mutableStateOf(false) }
-    sortDialogState.value = showSortDialog
-    SuperDialog(
-        title = "Settings — Sort Apps",
-        summary = "Selection is saved automatically across app restarts",
-        show = sortDialogState,
-        onDismissRequest = { showSortDialog = false }
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    if (showSortDialog) {
+        ClipGuardModalDialog(
+            title = "Settings — Sort Apps",
+            summary = "Selection is saved automatically across app restarts",
+            isDark = isDark,
+            onDismissRequest = { showSortDialog = false }
         ) {
             AppSortOption.entries.forEach { option ->
                 val isSelected = option == uiState.selectedSort
@@ -459,7 +442,7 @@ fun ClipGuardScreen(
                         .clip(RoundedCornerShape(14.dp))
                         .background(
                             if (isSelected) HyperBlue.copy(alpha = 0.12f)
-                            else if (isDark) AmoledCardSurface else LightSecondarySurface
+                            else if (isDark) AmoledElevatedSurface else LightSecondarySurface
                         )
                         .border(
                             width = 1.dp,
@@ -510,114 +493,102 @@ fun ClipGuardScreen(
         }
     }
 
-    // Mode Picker & Per-App Verify Dialog (supports all 4 modes: foreground, allow, default, ignore)
+    // Mode Picker & Per-App Verify Dialog
     val pickerApp = uiState.modePickerApp
-    SuperDialog(
-        title = pickerApp?.appName ?: "Clipboard Mode",
-        summary = pickerApp?.let { "${it.packageName} • Current: ${it.permissionState.label} (${it.permissionState.modeString})" } ?: "",
-        show = showModePickerDialog,
-        onDismissRequest = { viewModel.dismissModePicker() }
-    ) {
-        if (pickerApp != null) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ClipboardPermissionState.entries.forEach { mode ->
-                    val isSelected = mode == pickerApp.permissionState
-                    val accent = permissionAccentColor(mode)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                if (isSelected) accent.copy(alpha = 0.14f)
-                                else if (isDark) AmoledCardSurface else LightSecondarySurface
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = if (isSelected) accent else if (isDark) AmoledDivider else LightDivider,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .clickable { viewModel.setAppClipboardMode(pickerApp, mode) }
-                            .padding(horizontal = 14.dp, vertical = 11.dp)
-                            .testTag("mode_option_${mode.modeString}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${mode.label} (${mode.modeString})",
-                                color = if (isSelected) accent else MiuixTheme.colorScheme.onSurface,
-                                fontSize = 14.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                            Text(
-                                text = mode.description,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                fontSize = 11.sp
-                            )
-                        }
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Outlined.Check,
-                                contentDescription = "Current mode",
-                                tint = accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+    if (pickerApp != null) {
+        ClipGuardModalDialog(
+            title = pickerApp.appName,
+            summary = "${pickerApp.packageName} • Current: ${pickerApp.permissionState.label} (${pickerApp.permissionState.modeString})",
+            isDark = isDark,
+            onDismissRequest = { viewModel.dismissModePicker() }
+        ) {
+            ClipboardPermissionState.entries.forEach { mode ->
+                val isSelected = mode == pickerApp.permissionState
+                val accent = permissionAccentColor(mode)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (isSelected) accent.copy(alpha = 0.14f)
+                            else if (isDark) AmoledElevatedSurface else LightSecondarySurface
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (isSelected) accent else if (isDark) AmoledDivider else LightDivider,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable { viewModel.setAppClipboardMode(pickerApp, mode) }
+                        .padding(horizontal = 14.dp, vertical = 11.dp)
+                        .testTag("mode_option_${mode.modeString}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${mode.label} (${mode.modeString})",
+                            color = if (isSelected) accent else MiuixTheme.colorScheme.onSurface,
+                            fontSize = 14.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                        Text(
+                            text = mode.description,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = "Current mode",
+                            tint = accent,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
-                MenuOptionRow(
-                    title = "Verify Persistence (MIUI Check)",
-                    subtitle = "Re-check after 3s and after force-stop & reopen",
-                    icon = Icons.Outlined.VerifiedUser,
-                    accentColor = HyperBlue,
-                    isDark = isDark,
-                    testTag = "mode_picker_verify_button",
-                    onClick = { viewModel.verifyAppPersistence(pickerApp) }
+            MenuOptionRow(
+                title = "Verify Persistence (MIUI Check)",
+                subtitle = "Re-check after 2.5s and force-stop check, then return here",
+                icon = Icons.Outlined.VerifiedUser,
+                accentColor = HyperBlue,
+                isDark = isDark,
+                testTag = "mode_picker_verify_button",
+                onClick = { viewModel.verifyAppPersistence(pickerApp) }
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TextButton(
+                    text = "App Info",
+                    onClick = { openAppDetailsSettings(context, pickerApp.packageName) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("mode_picker_app_info_button")
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    TextButton(
-                        text = "App Info",
-                        onClick = {
-                            openAppDetailsSettings(context, pickerApp.packageName)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("mode_picker_app_info_button")
-                    )
-                    TextButton(
-                        text = stringResource(R.string.dialog_cancel),
-                        onClick = { viewModel.dismissModePicker() },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("mode_picker_cancel_button")
-                    )
-                }
+                TextButton(
+                    text = stringResource(R.string.dialog_cancel),
+                    onClick = { viewModel.dismissModePicker() },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("mode_picker_cancel_button")
+                )
             }
         }
     }
 
-    // Top bar menu dialog ("Allow all" / "Block all" / "Verify all" / "Sort & Settings")
-    val menuDialogState = remember { mutableStateOf(false) }
-    menuDialogState.value = showActionMenuDialog
-    SuperDialog(
-        title = "Actions & Settings",
-        summary = "${filteredApps.size} apps in current '${uiState.selectedFilter.labelResName}' filter",
-        show = menuDialogState,
-        onDismissRequest = { showActionMenuDialog = false }
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+    // Top bar menu dialog
+    if (showActionMenuDialog) {
+        ClipGuardModalDialog(
+            title = "Actions & Settings",
+            summary = "${filteredApps.size} apps in current '${uiState.selectedFilter.labelResName}' filter",
+            isDark = isDark,
+            onDismissRequest = { showActionMenuDialog = false }
         ) {
             MenuOptionRow(
                 title = stringResource(R.string.action_allow_all),
@@ -680,279 +651,251 @@ fun ClipGuardScreen(
 
     // Batch Confirmation Dialog
     val confirmation: BatchConfirmation? = uiState.batchConfirmation
-    SuperDialog(
-        title = when (confirmation?.operation) {
-            BatchOperationType.ALLOW_ALL -> stringResource(R.string.dialog_allow_all_title)
-            BatchOperationType.BLOCK_ALL -> stringResource(R.string.dialog_block_all_title)
-            BatchOperationType.VERIFY_ALL -> stringResource(R.string.dialog_verify_all_title)
-            null -> ""
-        },
-        summary = if (confirmation != null) {
-            when (confirmation.operation) {
+    if (confirmation != null) {
+        ClipGuardModalDialog(
+            title = when (confirmation.operation) {
+                BatchOperationType.ALLOW_ALL -> stringResource(R.string.dialog_allow_all_title)
+                BatchOperationType.BLOCK_ALL -> stringResource(R.string.dialog_block_all_title)
+                BatchOperationType.VERIFY_ALL -> stringResource(R.string.dialog_verify_all_title)
+            },
+            summary = when (confirmation.operation) {
                 BatchOperationType.ALLOW_ALL ->
                     "Set 'While using the app' (foreground) via --uid and verify read-back for ${confirmation.targetApps.size} apps?"
                 BatchOperationType.BLOCK_ALL ->
                     "Set 'Deny' (ignore) via --uid and verify read-back for ${confirmation.targetApps.size} apps?"
                 BatchOperationType.VERIFY_ALL ->
                     "Run 'cmd appops get' on ${confirmation.targetApps.size} apps to check real device state?"
-            }
-        } else {
-            ""
-        },
-        show = showConfirmDialog,
-        onDismissRequest = { viewModel.dismissBatchConfirmation() }
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            },
+            isDark = isDark,
+            onDismissRequest = { viewModel.dismissBatchConfirmation() }
         ) {
-            TextButton(
-                text = stringResource(R.string.dialog_cancel),
-                onClick = { viewModel.dismissBatchConfirmation() },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("batch_cancel_button")
-            )
-            TextButton(
-                text = stringResource(R.string.dialog_confirm),
-                onClick = { viewModel.executeConfirmedBatchOperation() },
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("batch_confirm_button")
-            )
-        }
-    }
-
-    // Batch Progress Dialog
-    val progress: BatchProgressState? = uiState.batchProgress
-    SuperDialog(
-        title = if (progress?.operation == BatchOperationType.VERIFY_ALL) {
-            stringResource(R.string.batch_verify_progress_title)
-        } else {
-            stringResource(R.string.batch_progress_title)
-        },
-        summary = if (progress != null) {
-            "${progress.processedCount} / ${progress.totalCount} • ${progress.currentPackage}"
-        } else {
-            ""
-        },
-        show = showProgressDialog,
-        onDismissRequest = { /* non-dismissable while running */ }
-    ) {
-        if (progress != null) {
-            val fraction by animateFloatAsState(
-                targetValue = if (progress.totalCount > 0) {
-                    (progress.processedCount.toFloat() / progress.totalCount.toFloat()).coerceIn(0f, 1f)
-                } else {
-                    0f
-                },
-                label = "batch_progress_fraction"
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                LinearProgressIndicator(
-                    progress = fraction,
+                TextButton(
+                    text = stringResource(R.string.dialog_cancel),
+                    onClick = { viewModel.dismissBatchConfirmation() },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("batch_progress_indicator")
+                        .weight(1f)
+                        .testTag("batch_cancel_button")
+                )
+                TextButton(
+                    text = stringResource(R.string.dialog_confirm),
+                    onClick = { viewModel.executeConfirmedBatchOperation() },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("batch_confirm_button")
                 )
             }
         }
     }
 
-    // Per-App Verify Progress Dialog
-    SuperDialog(
-        title = "Verifying ${uiState.verifyingAppName.orEmpty()}",
-        summary = uiState.verifyProgressStep.orEmpty(),
-        show = showVerifyingDialog,
-        onDismissRequest = { /* non-dismissable while running */ }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+    // Batch Progress Dialog
+    val progress: BatchProgressState? = uiState.batchProgress
+    if (progress != null) {
+        val fraction by animateFloatAsState(
+            targetValue = if (progress.totalCount > 0) {
+                (progress.processedCount.toFloat() / progress.totalCount.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            },
+            label = "batch_progress_fraction"
+        )
+        ClipGuardModalDialog(
+            title = if (progress.operation == BatchOperationType.VERIFY_ALL) {
+                stringResource(R.string.batch_verify_progress_title)
+            } else {
+                stringResource(R.string.batch_progress_title)
+            },
+            summary = "${progress.processedCount} / ${progress.totalCount} • ${progress.currentPackage}",
+            isDark = isDark,
+            dismissable = false,
+            onDismissRequest = {}
         ) {
-            InfiniteProgressIndicator()
+            LinearProgressIndicator(
+                progress = fraction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+                    .testTag("batch_progress_indicator")
+            )
+        }
+    }
+
+    // Per-App Verify Progress Dialog
+    if (uiState.verifyingAppName != null) {
+        ClipGuardModalDialog(
+            title = "Verifying ${uiState.verifyingAppName.orEmpty()}",
+            summary = uiState.verifyProgressStep.orEmpty(),
+            isDark = isDark,
+            dismissable = false,
+            onDismissRequest = {}
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                InfiniteProgressIndicator()
+            }
         }
     }
 
     // Per-App Verify Result Dialog
     val verifyReport: VerifyAppReport? = uiState.verifyReport
-    SuperDialog(
-        title = if (verifyReport?.miuiResetDetected == true) {
-            "MIUI Reset Detected"
-        } else {
-            "Verification Result"
-        },
-        summary = verifyReport?.let { "${it.appName} (${it.packageName})" } ?: "",
-        show = showVerifyReportDialog,
-        onDismissRequest = { viewModel.dismissVerifyReport() }
-    ) {
-        if (verifyReport != null) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+    if (verifyReport != null) {
+        ClipGuardModalDialog(
+            title = if (verifyReport.miuiResetDetected) {
+                "MIUI Reset Detected"
+            } else {
+                "Verification Result"
+            },
+            summary = "${verifyReport.appName} (${verifyReport.packageName})",
+            isDark = isDark,
+            onDismissRequest = { viewModel.dismissVerifyReport() }
+        ) {
+            val statusColor = when {
+                verifyReport.miuiResetDetected -> StatusDanger
+                verifyReport.afterForceStopState == null -> StatusWarning
+                else -> StatusSuccess
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(statusColor.copy(alpha = 0.12f))
+                    .border(1.dp, statusColor.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .padding(10.dp)
             ) {
-                val statusColor = when {
-                    verifyReport.miuiResetDetected -> StatusDanger
-                    verifyReport.afterForceStopState == null -> StatusWarning
-                    else -> StatusSuccess
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(statusColor.copy(alpha = 0.12f))
-                        .border(1.dp, statusColor.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = verifyReport.summary,
-                        color = MiuixTheme.colorScheme.onSurface,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    )
-                }
+                Text(
+                    text = verifyReport.summary,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            }
 
-                // Timeline states
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (isDark) AmoledCardSurface else LightSecondarySurface)
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    TimelineStateRow("Initial", verifyReport.initialState)
-                    TimelineStateRow("After 3s", verifyReport.afterDelayState)
-                    TimelineStateRow("After Force-Stop & Reopen", verifyReport.afterForceStopState)
-                }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isDark) AmoledElevatedSurface else LightSecondarySurface)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TimelineStateRow("Initial", verifyReport.initialState)
+                TimelineStateRow("After 2.5s", verifyReport.afterDelayState)
+                TimelineStateRow("After Force-Stop & Reopen", verifyReport.afterForceStopState)
+            }
 
-                if (!verifyReport.suggestion.isNullOrBlank()) {
-                    Text(
-                        text = verifyReport.suggestion,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
-                    )
-                }
+            if (!verifyReport.suggestion.isNullOrBlank()) {
+                Text(
+                    text = verifyReport.suggestion,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+            }
 
-                // Scrollable raw command output
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 160.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isDark) AmoledElevatedSurface else LightSecondarySurface)
-                        .verticalScroll(rememberScrollState())
-                        .padding(8.dp)
-                ) {
-                    Text(
-                        text = verifyReport.diagnosticLog,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp
-                    )
-                }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 160.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isDark) AmoledElevatedSurface else LightSecondarySurface)
+                    .verticalScroll(rememberScrollState())
+                    .padding(8.dp)
+            ) {
+                Text(
+                    text = verifyReport.diagnosticLog,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp
+                )
+            }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (verifyReport.miuiResetDetected) {
-                        TextButton(
-                            text = "Open App Info",
-                            onClick = {
-                                openAppDetailsSettings(context, verifyReport.packageName)
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("verify_open_app_info_button")
-                        )
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (verifyReport.miuiResetDetected) {
                     TextButton(
-                        text = stringResource(R.string.dialog_close),
-                        onClick = { viewModel.dismissVerifyReport() },
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        text = "Open App Info",
+                        onClick = { openAppDetailsSettings(context, verifyReport.packageName) },
                         modifier = Modifier
                             .weight(1f)
-                            .testTag("verify_close_button")
+                            .testTag("verify_open_app_info_button")
                     )
                 }
+                TextButton(
+                    text = stringResource(R.string.dialog_close),
+                    onClick = { viewModel.dismissVerifyReport() },
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("verify_close_button")
+                )
             }
         }
     }
 
     // Verify All Summary Dialog
     val verifyAllSummary: VerifyAllSummary? = uiState.verifyAllSummary
-    SuperDialog(
-        title = "Verify All Summary",
-        summary = verifyAllSummary?.let { "Checked real READ_CLIPBOARD state for ${it.totalChecked} apps" } ?: "",
-        show = showVerifyAllSummaryDialog,
-        onDismissRequest = { viewModel.dismissVerifyAllSummary() }
-    ) {
-        if (verifyAllSummary != null) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SummaryStatRow("While using the app (foreground)", verifyAllSummary.foregroundCount, HyperBlue)
-                SummaryStatRow("Always allow (allow)", verifyAllSummary.allowCount, StatusSuccess)
-                SummaryStatRow("Decide for me (default)", verifyAllSummary.defaultCount, MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                SummaryStatRow("Deny (ignore)", verifyAllSummary.deniedCount, StatusDanger)
-                if (verifyAllSummary.failedCount > 0) {
-                    SummaryStatRow("Read errors", verifyAllSummary.failedCount, StatusWarning)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 120.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isDark) AmoledElevatedSurface else LightSecondarySurface)
-                            .verticalScroll(rememberScrollState())
-                            .padding(8.dp)
-                    ) {
-                        Text(
-                            text = verifyAllSummary.errorDetails.joinToString("\n"),
-                            color = StatusDanger,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                TextButton(
-                    text = stringResource(R.string.dialog_close),
-                    onClick = { viewModel.dismissVerifyAllSummary() },
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
+    if (verifyAllSummary != null) {
+        ClipGuardModalDialog(
+            title = "Verify All Summary",
+            summary = "Checked real READ_CLIPBOARD state for ${verifyAllSummary.totalChecked} apps",
+            isDark = isDark,
+            onDismissRequest = { viewModel.dismissVerifyAllSummary() }
+        ) {
+            SummaryStatRow("While using the app (foreground)", verifyAllSummary.foregroundCount, HyperBlue)
+            SummaryStatRow("Always allow (allow)", verifyAllSummary.allowCount, StatusSuccess)
+            SummaryStatRow("Decide for me (default)", verifyAllSummary.defaultCount, MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            SummaryStatRow("Deny (ignore)", verifyAllSummary.deniedCount, StatusDanger)
+            if (verifyAllSummary.failedCount > 0) {
+                SummaryStatRow("Read errors", verifyAllSummary.failedCount, StatusWarning)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("verify_all_close_button")
-                )
+                        .heightIn(max = 120.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isDark) AmoledElevatedSurface else LightSecondarySurface)
+                        .verticalScroll(rememberScrollState())
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = verifyAllSummary.errorDetails.joinToString("\n"),
+                        color = StatusDanger,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp
+                    )
+                }
             }
+            Spacer(modifier = Modifier.height(4.dp))
+            TextButton(
+                text = stringResource(R.string.dialog_close),
+                onClick = { viewModel.dismissVerifyAllSummary() },
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("verify_all_close_button")
+            )
         }
     }
 
     // Command Diagnostic Details Dialog
-    val errorDetailsDialogState = remember { mutableStateOf(false) }
-    errorDetailsDialogState.value = showErrorDetailsDialog && !uiState.errorDiagnosticDetails.isNullOrBlank()
-    SuperDialog(
-        title = "Command Diagnostics",
-        summary = uiState.errorBannerMessage.orEmpty(),
-        show = errorDetailsDialogState,
-        onDismissRequest = { showErrorDetailsDialog = false }
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+    if (showErrorDetailsDialog && !uiState.errorDiagnosticDetails.isNullOrBlank()) {
+        ClipGuardModalDialog(
+            title = "Command Diagnostics",
+            summary = uiState.errorBannerMessage.orEmpty(),
+            isDark = isDark,
+            onDismissRequest = { showErrorDetailsDialog = false }
         ) {
             Box(
                 modifier = Modifier
@@ -979,6 +922,64 @@ fun ClipGuardScreen(
                     .fillMaxWidth()
                     .testTag("error_details_close_button")
             )
+        }
+    }
+}
+
+@Composable
+private fun ClipGuardModalDialog(
+    title: String,
+    summary: String,
+    isDark: Boolean,
+    dismissable: Boolean = true,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Dialog(
+        onDismissRequest = { if (dismissable) onDismissRequest() },
+        properties = DialogProperties(
+            dismissOnBackPress = dismissable,
+            dismissOnClickOutside = dismissable,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 460.dp),
+            color = if (isDark) AmoledCardSurface else LightCardSurface,
+            cornerRadius = 24.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        color = if (isDark) AmoledDivider else LightDivider,
+                        shape = RoundedCornerShape(24.dp)
+                    )
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (title.isNotBlank()) {
+                    Text(
+                        text = title,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (summary.isNotBlank()) {
+                    Text(
+                        text = summary,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                }
+                content()
+            }
         }
     }
 }
@@ -1286,7 +1287,7 @@ private fun SummaryHeaderRow(
 
             if (isRefreshingStates) {
                 Text(
-                    text = "Syncing…",
+                    text = "Syncing states…",
                     color = HyperBlue,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
@@ -1453,13 +1454,26 @@ private fun FilterChipsRow(
 @Composable
 private fun AppPermissionCard(
     app: AppItem,
+    iconLoader: AppIconLoader,
     currentSort: AppSortOption,
+    isRefreshingStates: Boolean,
+    isVerifyingAny: Boolean,
     isDark: Boolean,
     onToggle: (Boolean) -> Unit,
     onOpenModePicker: () -> Unit,
     onVerify: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val iconBitmap by produceState<ImageBitmap?>(
+        initialValue = iconLoader.getFromMemory(app.packageName, app.lastUpdateTime),
+        key1 = app.packageName,
+        key2 = app.lastUpdateTime
+    ) {
+        if (value == null) {
+            value = iconLoader.loadIcon(app.packageName, app.lastUpdateTime)
+        }
+    }
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -1475,10 +1489,10 @@ private fun AppPermissionCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // App Icon
-            if (app.icon != null) {
+            val loadedIcon = iconBitmap ?: app.icon
+            if (loadedIcon != null) {
                 Image(
-                    bitmap = app.icon,
+                    bitmap = loadedIcon,
                     contentDescription = app.appName,
                     modifier = Modifier
                         .size(46.dp)
@@ -1505,7 +1519,6 @@ private fun AppPermissionCard(
                 }
             }
 
-            // App Name + Badges + Metric Subtitle
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -1548,7 +1561,6 @@ private fun AppPermissionCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                // Subtitle row: MIUI permission stage tag + Verify button + sort metric
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1564,6 +1576,12 @@ private fun AppPermissionCard(
                         ClipboardPermissionState.DENIED -> Pair(StatusDanger, StatusDanger.copy(alpha = 0.12f))
                     }
 
+                    val stageLabel = if (!app.isStateVerified && isRefreshingStates) {
+                        "Checking…"
+                    } else {
+                        "${app.permissionState.label} ▾"
+                    }
+
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -1572,7 +1590,7 @@ private fun AppPermissionCard(
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
-                            text = "${app.permissionState.label} ▾",
+                            text = stageLabel,
                             color = stageColor,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
@@ -1590,7 +1608,7 @@ private fun AppPermissionCard(
                                 color = if (isDark) AmoledDivider else LightDivider,
                                 shape = RoundedCornerShape(6.dp)
                             )
-                            .clickable(onClick = onVerify)
+                            .clickable(enabled = !isVerifyingAny, onClick = onVerify)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                             .testTag("verify_app_${app.packageName}")
                     ) {
@@ -1622,7 +1640,6 @@ private fun AppPermissionCard(
                 }
             }
 
-            // Switch (ON = "While using the app" / allowed, OFF = "Deny")
             Switch(
                 checked = app.isClipboardAllowed,
                 onCheckedChange = { newAllowed -> onToggle(newAllowed) },
@@ -1647,7 +1664,7 @@ private fun MenuOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(if (isDark) AmoledCardSurface else LightSecondarySurface)
+            .background(if (isDark) AmoledElevatedSurface else LightSecondarySurface)
             .border(
                 width = 1.dp,
                 color = if (isDark) AmoledDivider else LightDivider,
